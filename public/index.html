@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ultrasonic Distance Dashboard</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; padding: 25px; background: #0f172a; color: white; font-family: Arial, sans-serif; }
+.container { max-width: 590px; margin: auto; }
+h2 { text-align: center; margin-bottom: 8px; }
+.connection { text-align: center; color: #94a3b8; margin-bottom: 22px; }
+.dot { color: #ef4444; }
+.dot.on { color: #22c55e; }
+.meta { text-align: center; color: #64748b; font-size: 13px; margin-top: 14px; }
+.card { background: #1e293b; padding: 22px; border-radius: 18px; margin-bottom: 18px; box-shadow: 0 5px 15px #0003; }
+.distance { text-align: center; font-size: 62px; font-weight: bold; color: #38bdf8; margin: 5px; }
+.distance small { font-size: 22px; color: #94a3b8; }
+.bar { height: 18px; background: #334155; border-radius: 20px; overflow: hidden; margin-top: 20px; }
+.fill { height: 100%; width: 0%; background: #22c55e; transition: width 0.3s; }
+.status { text-align: center; color: #22c55e; margin-top: 12px; font-weight: bold; }
+.stats { display: flex; justify-content: space-around; text-align: center; }
+.stats span { color: #94a3b8; font-size: 14px; }
+.stats h3 { margin: 5px; }
+.chart-title { color: #cbd5e1; margin-bottom: 10px; }
+canvas { width: 100% !important; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h2>Ultrasonic Distance Dashboard</h2>
+  <div class="connection"><span class="dot" id="dot">●</span> <span id="connection">Waiting for data...</span></div>
+
+  <div class="card">
+    <div class="distance"><span id="distance">--</span> <small>cm</small></div>
+    <div class="bar"><div class="fill" id="bar"></div></div>
+    <div class="status" id="status">No data yet</div>
+    <div class="meta" id="meta"></div>
+  </div>
+
+  <div class="card stats">
+    <div><span>Min</span><h3 id="min">--</h3></div>
+    <div><span>Max</span><h3 id="max">--</h3></div>
+    <div><span>Average</span><h3 id="avg">--</h3></div>
+  </div>
+
+  <div class="card">
+    <div class="chart-title">Last 60 readings</div>
+    <canvas id="distanceChart"></canvas>
+  </div>
+</div>
+
+<script>
+const MAX_POINTS = 60;
+const POLL_MS = 1000;
+let readings = [];
+let lastReceivedAt = 0;
+
+const chart = new Chart(document.getElementById("distanceChart"), {
+  type: "line",
+  data: { labels: [], datasets: [{ label: "Distance (cm)", data: [], borderColor: "#38bdf8", borderWidth: 2, pointRadius: 0, tension: 0.2 }] },
+  options: {
+    responsive: true, animation: false,
+    plugins: { legend: { display: false } },
+    scales: { x: { display: false }, y: { min: 0, max: 200, ticks: { color: "#94a3b8" }, grid: { color: "#334155" } } }
+  }
+});
+
+const $ = (id) => document.getElementById(id);
+
+function addReading(entry) {
+  readings.push(entry.distance_cm);
+  chart.data.labels.push("");
+  chart.data.datasets[0].data.push(entry.distance_cm);
+  if (readings.length > MAX_POINTS) {
+    readings.shift();
+    chart.data.labels.shift();
+    chart.data.datasets[0].data.shift();
+  }
+}
+
+function render(entry) {
+  const d = entry.distance_cm;
+  $("distance").innerText = d.toFixed(1);
+  $("min").innerText = Math.min(...readings).toFixed(1);
+  $("max").innerText = Math.max(...readings).toFixed(1);
+  $("avg").innerText = (readings.reduce((a, b) => a + b, 0) / readings.length).toFixed(1);
+
+  const bar = $("bar"), status = $("status");
+  bar.style.width = Math.min(d / 200 * 100, 100) + "%";
+  const warn = d < 20 || ["warning", "danger", "near"].includes(String(entry.status).toLowerCase());
+  status.innerText = warn ? "Warning! Object Nearby" : "Safe Distance";
+  status.style.color = bar.style.background = warn ? "#ef4444" : "#22c55e";
+
+  $("meta").innerText = `Device: ${entry.device_id} • Last update: ${new Date(entry.timestamp).toLocaleTimeString()}`;
+  chart.update();
+}
+
+function setConnection(online, text) {
+  $("dot").classList.toggle("on", online);
+  $("connection").innerText = text;
+}
+
+async function loadHistory() {
+  try {
+    const res = await fetch("/api/history?limit=" + MAX_POINTS);
+    const list = await res.json();
+    list.forEach(addReading);
+    if (list.length) {
+      lastReceivedAt = list[list.length - 1].receivedAt;
+      render(list[list.length - 1]);
+    }
+  } catch (e) {}
+}
+
+async function poll() {
+  try {
+    const res = await fetch("/api/latest");
+    const e = await res.json();
+    if (e.empty) {
+      setConnection(false, "Waiting for device...");
+    } else {
+      if (e.receivedAt !== lastReceivedAt) {
+        lastReceivedAt = e.receivedAt;
+        addReading(e);
+        render(e);
+      }
+      setConnection(e.online, e.online ? "Live • " + e.device_id : "Device offline");
+    }
+  } catch (err) {
+    setConnection(false, "Server not reachable");
+  }
+}
+
+loadHistory().then(() => { poll(); setInterval(poll, POLL_MS); });
+</script>
+</body>
+</html>
